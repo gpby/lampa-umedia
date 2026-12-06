@@ -17,6 +17,11 @@ const xml = entries => '<?xml version="1.0"?><items>' + entries.map(e => '<chann
     (e.stream ? '<stream_url><![CDATA[' + e.stream + ']]></stream_url>' : '') + '</channel>').join('') + '</items>';
 const folder = id => base + '?cat_id=' + id;
 const stream = name => 'http://cdn8.umedia.click/MediaD/' + encodeURIComponent(name);
+const nativePlaylistSource = process.argv.includes('--native')
+    ? require('node:child_process').execFileSync('curl', ['-fsSL', '--connect-timeout', '8', '--max-time', '20',
+        'https://raw.githubusercontent.com/yumata/lampa-source/main/src/interaction/player/playlist.js'], {encoding: 'utf8'})
+        .replace(/^import .*$/gm, '').replace('export default', 'return')
+    : null;
 
 async function harness(browser, responses, ready = true, live = false) {
     const page = await browser.newPage();
@@ -39,7 +44,7 @@ async function harness(browser, responses, ready = true, live = false) {
         window.Lampa = {
             Listener: {follow: (name, fn) => (state.listeners[name] ||= []).push(fn)},
             Manifest: {},
-            Select: {show: options => {state.menu = options; state.focus = 'select';}},
+            Select: {show: options => {state.menu = options; state.focus = 'select';}, opened: () => !!state.menu},
             Modal: {open: options => {state.modal = options; state.focus = 'modal';}, close: () => {state.modal = null;}},
             Template: {get: () => $('<div>Загрузка…</div>')},
             Controller: {enabled: () => ({name: state.focus}), toggle: name => {state.focus = name;}},
@@ -110,6 +115,7 @@ async function choose(page, index) {
         let playback = await h.page.evaluate(() => ({plays: state.plays, playlist: state.playlist}));
         assert.equal(playback.plays[0].movie.id, 42);
         assert.equal(playback.playlist.length, 1, 'movie alternatives must not auto-play');
+        assert.equal(playback.plays[0].playlist.length, 1, 'launch data contains only the chosen movie version');
         assert.match(decodeURIComponent(playback.plays[0].url), /^https:\/\/cdn8\.umedia\.click\/MediaD\/Дюна 2021 UHD.mkv$/);
         await h.page.evaluate(() => state.playerBack());
         await menu(h.page, 'Дюна');
@@ -127,6 +133,36 @@ async function choose(page, index) {
                 {title: 'Серия 1', stream: stream('Сериал s01e01.mkv')},
                 {title: 'Серия 2 1080p', stream: stream('Сериал s01e02 1080p.mkv')}
             ])});
+        if (nativePlaylistSource) await h.page.evaluate(source => {
+            function bus() {
+                const events = {};
+                return {follow: (name, fn) => (events[name] ||= []).push(fn),
+                    send: (name, value) => (events[name] || []).forEach(fn => fn(value))};
+            }
+            const player = {listener: bus(), playdata: () => state.current || {}};
+            const panel = {listener: bus()};
+            const video = {listener: bus()};
+            const native = new Function('Subscribe', 'Select', 'Controller', 'Lang', 'Player', 'Panel', 'Video', 'Storage', source)(
+                bus, Lampa.Select, Lampa.Controller, {translate: value => value}, player, panel, video, {field: () => true});
+            native.init();
+            Lampa.Player.play = data => {
+                // Capture data at launch, before a later Player.playlist() could hide the bug.
+                state.launch = JSON.parse(JSON.stringify(data));
+                state.current = data;
+                state.plays.push(data);
+                player.listener.send('start', data);
+            };
+            Lampa.Player.playlist = list => {state.playlist = list; native.set(list);};
+            native.listener.follow('select', event => {
+                const list = native.get();
+                player.listener.send('destroy', {});
+                Lampa.Player.play(event.item);
+                native.set(list);
+            });
+            state.native = native;
+            state.video = video;
+            state.panel = panel;
+        }, nativePlaylistSource);
         await open(h.page, {name: 'Сериал', first_air_date: '2020-01-01'});
         await menu(h.page, 'выберите совпадение'); await choose(h.page, 0);
         await menu(h.page, 'Сериал'); await choose(h.page, 0);
@@ -135,7 +171,25 @@ async function choose(page, index) {
         assert.deepEqual(playback.playlist.map(x => x.episode), [1, 2, 3]);
         assert.equal(playback.play.season, 1);
         assert.equal(playback.play.episode, 2);
+        assert.deepEqual(playback.play.playlist.map(x => x.episode), [1, 2, 3], 'season is included in launch data, not only a later Player.playlist call');
+        assert.equal(playback.play.playlist.findIndex(x => x.url === playback.play.url), 1, 'launch selects the second episode without dropping the first');
+        assert(playback.play.playlist.every(x => !x.playlist), 'playlist must be serializable without recursive references');
         assert.match(decodeURIComponent(playback.playlist[1].url), /1080p/);
+        if (nativePlaylistSource) {
+            assert.deepEqual(await h.page.evaluate(() => [state.launch.playlist.length, state.native.position(), state.native.canNext()]), [3, 1, true]);
+            await h.page.evaluate(() => state.panel.listener.send('next'));
+            assert.deepEqual(await h.page.evaluate(() => [state.current.episode, state.native.get().length, state.native.canNext()]), [3, 3, false]);
+            await h.page.evaluate(() => state.panel.listener.send('prev'));
+            assert.equal(await h.page.evaluate(() => state.current.episode), 2);
+            await h.page.evaluate(() => state.panel.listener.send('playlist'));
+            assert.equal(await h.page.evaluate(() => state.menu.items.length), 3);
+            await choose(h.page, 0);
+            assert.equal(await h.page.evaluate(() => state.current.episode), 1);
+            await h.page.evaluate(() => state.video.listener.send('ended'));
+            assert.equal(await h.page.evaluate(() => state.current.episode), 2);
+            assert.equal(await h.page.evaluate(() => state.native.get().length), 3);
+            console.log('PASS official Lampa playlist: launch from episode 2, next, prev, episode list and auto-next');
+        }
         assert.deepEqual(h.errors, []);
         await h.page.close();
         console.log('PASS series, seasons, episode ordering and selected encode');

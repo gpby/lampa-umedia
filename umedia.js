@@ -1,9 +1,9 @@
-/* Umedia for Lampa 0.1.1 — direct playback, no backend or runtime dependencies. */
+/* Umedia for Lampa 0.1.2 — direct playback, no backend or runtime dependencies. */
 (function () {
     'use strict';
 
     if (window.umedia_plugin) return;
-    window.umedia_plugin = {version: '0.1.1'};
+    window.umedia_plugin = {version: '0.1.2'};
 
     var endpoint = 'https://umedia.click/modules/tv/search.php';
     var activeSession;
@@ -287,9 +287,11 @@
             playlist = Object.keys(episodes).map(function (key) { return episodes[key]; }).sort(function (a, b) {
                 return Number((filename(a).match(/s\d+e(\d+)/i) || [0, 0])[1]) - Number((filename(b).match(/s\d+e(\d+)/i) || [0, 0])[1]);
             });
+            var data = playable(item);
+            data.playlist = playlist.map(playable);
             Lampa.Controller.toggle(previousController);
-            Lampa.Player.play(playable(item));
-            Lampa.Player.playlist(playlist.map(playable));
+            Lampa.Player.play(data);
+            Lampa.Player.playlist(data.playlist);
             Lampa.Player.callback(function () { if (!closed) back(); });
         }
 
@@ -354,7 +356,7 @@
         initialized = true;
         Lampa.Listener.follow('full', addButton);
         Lampa.Manifest.plugins = {
-            type: 'video', version: '0.1.1', name: 'Umedia',
+            type: 'video', version: '0.1.2', name: 'Umedia',
             description: 'Видеотека провайдера umedia.click',
             onContextMenu: function () { return {name: 'Смотреть в Umedia', description: 'Прямой просмотр у провайдера'}; },
             onContextLauch: open
