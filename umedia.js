@@ -1,9 +1,9 @@
-/* Umedia for Lampa 0.1.2 — direct playback, no backend or runtime dependencies. */
+/* Umedia for Lampa 0.1.3 — direct playback, no backend or runtime dependencies. */
 (function () {
     'use strict';
 
     if (window.umedia_plugin) return;
-    window.umedia_plugin = {version: '0.1.2'};
+    window.umedia_plugin = {version: '0.1.3'};
 
     var endpoint = 'https://umedia.click/modules/tv/search.php';
     var activeSession;
@@ -115,6 +115,17 @@
         return value || item.title;
     }
 
+    function episodeInfo(entry) {
+        var match = (filename(entry) + ' ' + entry.title).match(/s(\d+)[ ._-]*e(\d+)/i);
+        return match ? {season: Number(match[1]), episode: Number(match[2])} : null;
+    }
+
+    function progressLabel(view) {
+        if (view.percent >= 90) return 'Просмотрено';
+        if (view.time > 0) return 'Продолжить с ' + Lampa.Utils.secondsToTime(view.time) + ' · ' + (view.percent || 0) + '%';
+        return view.percent > 0 ? 'Прогресс: ' + view.percent + '%' : '';
+    }
+
     function Session(card) {
         var closed = false;
         var request;
@@ -149,12 +160,13 @@
             }
         }
 
-        function select(title, items, onSelect, onBack) {
+        function select(title, items, onSelect, onBack, onLong) {
             if (closed) return;
             Lampa.Select.show({
                 title: escape(title),
                 items: items,
                 onSelect: onSelect,
+                onLong: onLong,
                 onBack: onBack || finish
             });
         }
@@ -259,36 +271,65 @@
             }, function () { if (collected.length) showResults(collected); else finish(); });
         }
 
+        function progress(entry) {
+            var legacyHash = Lampa.Utils.hash('umedia:' + entry.stream);
+            var name = card.original_name || card.original_title;
+            var ep = episodeInfo(entry);
+            if (!name || cardType(card) === 'tv' && !ep) return Lampa.Timeline.view(legacyHash);
+
+            // Same identity as Lampa's episode cards and online sources; independent of URL and quality.
+            var hash = Lampa.Utils.hash(ep ? [ep.season, ep.season > 10 ? ':' : '', ep.episode, name].join('') : name);
+            var linkedCard = ep && !card.original_name ? {id: card.id, source: card.source, original_name: name} : card;
+            var meta = Lampa.Timeline.link ? Lampa.Timeline.link(linkedCard, ep && ep.season, ep && ep.episode) : null;
+            var view = Lampa.Timeline.view(hash, meta);
+            // Keep old Umedia resume points until the player saves them under the shared identity.
+            // A shared record (including an explicit reset) takes priority over the old URL record.
+            if (!view.percent && !view.time && !view.duration && !view.updated) {
+                var legacy = Lampa.Timeline.view(legacyHash);
+                view.percent = legacy.percent || 0;
+                view.time = legacy.time || 0;
+                view.duration = legacy.duration || 0;
+            }
+            return view;
+        }
+
         function play(item, siblings, back) {
-            var episode = filename(item).match(/s(\d+)e(\d+)/i);
+            var episode = episodeInfo(item);
             function playable(entry) {
                 var name = filename(entry);
-                var ep = name.match(/s(\d+)e(\d+)/i);
+                var ep = episodeInfo(entry);
+                var view = progress(entry);
                 var data = {
                     url: entry.stream,
                     title: name.replace(/\.(mkv|mp4|avi|m4v|mov|ts|m3u8)$/i, ''),
+                    subtitle: progressLabel(view),
                     movie: card,
-                    timeline: Lampa.Timeline.view(Lampa.Utils.hash('umedia:' + entry.stream))
+                    timeline: view
                 };
-                if (ep) { data.season = Number(ep[1]); data.episode = Number(ep[2]); }
+                if (ep) { data.season = ep.season; data.episode = ep.episode; }
                 return data;
             }
             // A movie's different encodes are alternatives, never an auto-next playlist.
             var playlist = episode ? siblings.filter(function (entry) {
-                var ep = filename(entry).match(/s(\d+)e(\d+)/i);
-                return entry.stream && ep && Number(ep[1]) === Number(episode[1]);
+                var ep = episodeInfo(entry);
+                return entry.stream && ep && ep.season === episode.season;
             }) : [item];
             var episodes = {};
             playlist.forEach(function (entry) {
-                var ep = filename(entry).match(/s(\d+)e(\d+)/i);
-                var key = ep ? Number(ep[2]) : entry.stream;
+                var ep = episodeInfo(entry);
+                var key = ep ? ep.episode : entry.stream;
                 if (!episodes[key] || entry === item) episodes[key] = entry;
             });
             playlist = Object.keys(episodes).map(function (key) { return episodes[key]; }).sort(function (a, b) {
-                return Number((filename(a).match(/s\d+e(\d+)/i) || [0, 0])[1]) - Number((filename(b).match(/s\d+e(\d+)/i) || [0, 0])[1]);
+                return (episodeInfo(a) || {episode: 0}).episode - (episodeInfo(b) || {episode: 0}).episode;
             });
             var data = playable(item);
-            data.playlist = playlist.map(playable);
+            data.playlist = playlist.map(function (entry) {
+                var file = playable(entry);
+                if (entry.stream === item.stream) file.timeline = data.timeline;
+                return file;
+            });
+            if (card.id && Lampa.Favorite && Lampa.Favorite.add) Lampa.Favorite.add('history', card, 100);
             Lampa.Controller.toggle(previousController);
             Lampa.Player.play(data);
             Lampa.Player.playlist(data.playlist);
@@ -301,16 +342,35 @@
                 return;
             }
             var menu = items.map(function (entry) {
+                var view = entry.stream ? progress(entry) : null;
                 return {
-                    title: escape(entry.title),
-                    subtitle: entry.stream ? escape(filename(entry)) : 'Открыть раздел',
+                    title: escape((view && view.percent >= 90 ? '✓ ' : '') + entry.title),
+                    subtitle: entry.stream ? escape([progressLabel(view), filename(entry)].filter(Boolean).join(' · ')) : 'Открыть раздел',
                     entry: entry
                 };
             });
             select('Umedia — ' + title, menu, function (selected) {
                 if (selected.entry.stream) play(selected.entry, items, function () { showFolder(items, title, back); });
                 else openEntry(selected.entry, function () { showFolder(items, title, back); });
-            }, back);
+            }, back, function (selected) {
+                if (!selected.entry.stream) return;
+                Lampa.Select.hide();
+                var entry = selected.entry;
+                var view = progress(entry);
+                var redraw = function () { showFolder(items, title, back); };
+                select(entry.title, [
+                    {title: view.percent >= 90 ? 'Смотреть' : progressLabel(view) || 'Смотреть', action: 'play'},
+                    {title: view.percent >= 90 ? 'Отметить непросмотренной' : 'Отметить просмотренной', action: 'mark'},
+                    {title: 'Сбросить прогресс', subtitle: 'Общая точка просмотра в Lampa', action: 'reset'}
+                ], function (action) {
+                    if (action.action === 'play') play(entry, items, redraw);
+                    else {
+                        var percent = action.action === 'mark' && view.percent < 90 ? 95 : 0;
+                        view.handler(percent, percent ? (view.duration || 0) * 0.95 : 0, percent ? view.duration || 0 : 0);
+                        redraw();
+                    }
+                }, redraw);
+            });
         }
 
         function openEntry(entry, back) {
@@ -356,7 +416,7 @@
         initialized = true;
         Lampa.Listener.follow('full', addButton);
         Lampa.Manifest.plugins = {
-            type: 'video', version: '0.1.2', name: 'Umedia',
+            type: 'video', version: '0.1.3', name: 'Umedia',
             description: 'Видеотека провайдера umedia.click',
             onContextMenu: function () { return {name: 'Смотреть в Umedia', description: 'Прямой просмотр у провайдера'}; },
             onContextLauch: open

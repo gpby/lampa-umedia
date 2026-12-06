@@ -18,10 +18,15 @@ const xml = entries => '<?xml version="1.0"?><items>' + entries.map(e => '<chann
 const folder = id => base + '?cat_id=' + id;
 const stream = name => 'http://cdn8.umedia.click/MediaD/' + encodeURIComponent(name);
 const nativePlaylistSource = process.argv.includes('--native')
-    ? require('node:child_process').execFileSync('curl', ['-fsSL', '--connect-timeout', '8', '--max-time', '20',
-        'https://raw.githubusercontent.com/yumata/lampa-source/main/src/interaction/player/playlist.js'], {encoding: 'utf8'})
-        .replace(/^import .*$/gm, '').replace('export default', 'return')
+    ? nativeSource('src/interaction/player/playlist.js')
     : null;
+function nativeSource(file) {
+    return require('node:child_process').execFileSync('curl', ['-fsSL', '--connect-timeout', '8', '--max-time', '20',
+        'https://raw.githubusercontent.com/yumata/lampa-source/main/' + file], {encoding: 'utf8'})
+        .replace(/^import .*$/gm, '').replace('export default', 'return');
+}
+const nativeTimelineSource = nativePlaylistSource ? nativeSource('src/interaction/timeline.js') : null;
+const nativePlayerTimelineSource = nativePlaylistSource ? nativeSource('src/interaction/player/timeline.js') : null;
 
 async function harness(browser, responses, ready = true, live = false) {
     const page = await browser.newPage();
@@ -36,28 +41,53 @@ async function harness(browser, responses, ready = true, live = false) {
         await route.fulfill({status: value === undefined ? 404 : 200,
             headers: {'access-control-allow-origin': '*', 'content-type': 'application/xml'}, body: value || ''});
     });
-    await page.setContent('<main id="card"><div class="full-start-new__buttons"><div class="button--play"></div></div></main>');
+    await page.route('https://umedia-test.invalid/', route => route.fulfill({body: '<!doctype html><meta charset="utf-8">', contentType: 'text/html; charset=utf-8'}));
+    await page.goto('https://umedia-test.invalid/');
+    await page.setContent('<!doctype html><meta charset="utf-8"><main id="card"><div class="full-start-new__buttons"><div class="button--play"></div></div></main>');
     await page.addScriptTag({path: require.resolve('jquery')});
     await page.evaluate(ready => {
-        window.state = {listeners: {}, menu: null, modal: null, plays: [], playlist: [], focus: 'content', notices: [], manifests: []};
+        window.state = {listeners: {}, menu: null, modal: null, plays: [], playlist: [], focus: 'content', notices: [], manifests: [], history: []};
         window.appready = ready;
         window.Lampa = {
-            Listener: {follow: (name, fn) => (state.listeners[name] ||= []).push(fn)},
+            Listener: {follow: (name, fn) => (state.listeners[name] ||= []).push(fn),
+                send: (name, value) => (state.listeners[name] || []).forEach(fn => fn(value))},
             Manifest: {},
-            Select: {show: options => {state.menu = options; state.focus = 'select';}, opened: () => !!state.menu},
+            Select: {show: options => {state.menu = options; state.focus = 'select';}, opened: () => !!state.menu, hide: () => {state.menu = null;}},
             Modal: {open: options => {state.modal = options; state.focus = 'modal';}, close: () => {state.modal = null;}},
             Template: {get: () => $('<div>Загрузка…</div>')},
             Controller: {enabled: () => ({name: state.focus}), toggle: name => {state.focus = name;}},
             Input: {edit: (options, callback) => {state.input = {options, callback};}},
             Noty: {show: message => state.notices.push(message)},
             Timeline: {view: hash => ({hash})},
-            Utils: {hash: value => value},
+            Utils: {hash: value => value, onceInit: fn => fn,
+                secondsToTime: value => {value = Math.floor(value); return Math.floor(value / 60) + ':' + String(value % 60).padStart(2, '0');}},
+            Favorite: {add: (where, card) => state.history.push({where, card})},
             Player: {play: data => {state.plays.push(data);}, playlist: data => {state.playlist = data;}, callback: fn => {state.playerBack = fn;}}
         };
         Object.defineProperty(Lampa.Manifest, 'plugins', {set: value => state.manifests.push(value)});
         state.emit = (name, event) => (state.listeners[name] || []).forEach(fn => fn(event));
         state.card = card => state.emit('full', {type: 'complite', data: {movie: card}, object: {activity: {render: () => $('#card')}}});
     }, ready);
+    if (nativeTimelineSource) await page.evaluate(source => {
+        state.bus = function () {
+            const events = {};
+            return {follow: (name, fn) => (events[name] ||= []).push(fn),
+                send: (name, value) => (events[name] || []).forEach(fn => fn(value))};
+        };
+        state.settings = {player_timecode: 'continue'};
+        state.account = {Permit: {sync: false}, hasPremium: () => false};
+        Lampa.Storage = {
+            get: (name, fallback) => {const raw = localStorage.getItem(name); return raw === null ? fallback : JSON.parse(raw);},
+            set: (name, value) => localStorage.setItem(name, JSON.stringify(value)),
+            field: name => state.settings[name]
+        };
+        state.installTimeline = () => {
+            Lampa.Timeline = new Function('Template', 'Storage', 'Socket', 'Utils', 'Account', 'Subscribe', 'Activity', source)(
+                Lampa.Template, Lampa.Storage, {send: () => {}}, Lampa.Utils, state.account, state.bus, {renderLayers: () => []});
+            Lampa.Timeline.init();
+        };
+        state.installTimeline();
+    }, nativeTimelineSource);
     await page.addScriptTag({path: plugin});
     return {page, errors};
 }
@@ -70,6 +100,15 @@ async function menu(page, title) {
 }
 async function choose(page, index) {
     await page.evaluate(index => {const options = state.menu; state.menu = null; options.onSelect(options.items[index]);}, index);
+}
+async function longPress(page, index) {
+    await page.evaluate(index => state.menu.onLong(state.menu.items[index]), index);
+}
+async function season(page, card) {
+    await open(page, card);
+    await menu(page, 'выберите совпадение'); await choose(page, 0);
+    await menu(page, 'Сериал'); await choose(page, 0);
+    await menu(page, 'Сезон');
 }
 
 (async () => {
@@ -193,6 +232,104 @@ async function choose(page, index) {
         assert.deepEqual(h.errors, []);
         await h.page.close();
         console.log('PASS series, seasons, episode ordering and selected encode');
+
+        if (nativeTimelineSource) {
+            const card = {id: 73, source: 'tmdb', name: 'Сериал', original_name: 'Shared Show', first_air_date: '2020-01-01'};
+            const seriesResponses = {
+                'search:Сериал': xml([{title: 'Сериал', type: 'serial', folder: folder(30)}]),
+                'search:Shared Show': xml([{title: 'Сериал', type: 'serial', folder: folder(30)}]),
+                [folder(30)]: xml([{title: 'Сезон 01', folder: folder(31)}]),
+                [folder(31)]: xml([1, 2, 3].map(n => ({title: 'Сериал s01e0' + n, stream: stream('Сериал s01e0' + n + '.mkv')})))
+            };
+            h = await harness(browser, seriesResponses);
+            await h.page.evaluate(card => {
+                state.sharedCard = card;
+                // Existing progress created by another standard Lampa source.
+                Lampa.Timeline.watchedEpisode(card, 1, 1, true).handler(95, 2280, 2400);
+                Lampa.Timeline.watchedEpisode(card, 1, 2, true).handler(25, 600, 2400);
+            }, card);
+            await season(h.page, card);
+            m = await menu(h.page, 'Сезон');
+            assert.match(m.items[0].title, /^✓ /);
+            assert.match(m.items[1].subtitle, /Продолжить с 10:00/);
+            await choose(h.page, 1);
+            assert.deepEqual(await h.page.evaluate(() => [state.plays[0].timeline.time,
+                state.plays[0].timeline.hash === Lampa.Timeline.watchedEpisode(state.sharedCard, 1, 2, true).hash,
+                state.plays[0].timeline === state.playlist[1].timeline]), [600, true, true]);
+            await h.page.evaluate(source => {
+                const player = {listener: state.bus()};
+                state.seeks = [];
+                const video = {listener: state.bus(), to: seconds => state.seeks.push(seconds)};
+                const tracker = new Function('Video', 'Storage', 'Select', 'Lang', 'Utils', 'Player', source)(
+                    video, Lampa.Storage, Lampa.Select, {translate: text => text}, Lampa.Utils, player);
+                tracker.init();
+                player.listener.send('start', state.plays[0]);
+                video.listener.send('timeupdate', {current: 0, duration: 2400});
+                video.listener.send('timeupdate', {current: 900, duration: 2400});
+                tracker.destroy(); // Same save path as closing the native player or switching episodes.
+            }, nativePlayerTimelineSource);
+            assert.deepEqual(await h.page.evaluate(() => [state.seeks[0], state.playlist[1].timeline.time,
+                Lampa.Timeline.watchedEpisode(state.sharedCard, 1, 2, true).time]), [600, 900, 900]);
+            await h.page.evaluate(() => {state.installTimeline(); state.playerBack();});
+            m = await menu(h.page, 'Сезон');
+            assert.match(m.items[1].subtitle, /Продолжить с 15:00/);
+            assert.deepEqual(await h.page.evaluate(() => [state.history[0].where, state.history[0].card.id]), ['history', 73]);
+            await longPress(h.page, 1); await choose(h.page, 1);
+            m = await menu(h.page, 'Сезон');
+            assert.match(m.items[1].title, /^✓ /);
+            assert.equal(await h.page.evaluate(() => Lampa.Timeline.watchedEpisode(state.sharedCard, 1, 2)), 95);
+            await longPress(h.page, 1); await choose(h.page, 2);
+            assert.equal(await h.page.evaluate(() => Lampa.Timeline.watchedEpisode(state.sharedCard, 1, 2)), 0);
+            assert.deepEqual(h.errors, []);
+            await h.page.close();
+            console.log('PASS native shared timeline: other source → Umedia resume → save → reload → other source, watched/reset and history');
+
+            const movie = {id: 74, source: 'tmdb', title: 'Фильм', original_title: 'Shared Movie', release_date: '2020-01-01'};
+            h = await harness(browser, {
+                'search:Фильм': xml([{title: 'Фильм', type: 'video', folder: folder(40)}]),
+                'search:Shared Movie': xml([{title: 'Фильм', type: 'video', folder: folder(40)}]),
+                [folder(40)]: xml([{title: '1080p', stream: stream('Фильм 1080p.mkv')}, {title: '4K', stream: stream('Фильм UHD.mkv')}])
+            });
+            await h.page.evaluate(card => {state.sharedCard = card; Lampa.Timeline.watched(card, true).handler(10, 600, 6000);}, movie);
+            await open(h.page, movie); await menu(h.page, 'выберите совпадение'); await choose(h.page, 0);
+            await menu(h.page, 'Фильм'); await choose(h.page, 0);
+            assert.equal(await h.page.evaluate(() => state.plays[0].timeline.time), 600);
+            await h.page.evaluate(() => {state.plays[0].timeline.handler(30, 1800, 6000); state.playerBack();});
+            await menu(h.page, 'Фильм'); await choose(h.page, 1);
+            assert.deepEqual(await h.page.evaluate(() => [state.plays[1].timeline.time,
+                state.plays[0].url !== state.plays[1].url, state.plays[0].timeline.hash === state.plays[1].timeline.hash]), [1800, true, true]);
+            await h.page.close();
+            console.log('PASS movie progress shared with other sources and video qualities');
+
+            h = await harness(browser, seriesResponses);
+            await h.page.evaluate(({card, url}) => {
+                state.sharedCard = card;
+                Lampa.Timeline.view(Lampa.Utils.hash('umedia:' + url)).handler(40, 960, 2400);
+            }, {card, url: stream('Сериал s01e02.mkv').replace('http:', 'https:')});
+            await season(h.page, card); await choose(h.page, 1);
+            assert.equal(await h.page.evaluate(() => state.plays[0].timeline.time), 960);
+            await h.page.evaluate(() => {
+                state.plays[0].timeline.handler(45, 1080, 2400);
+                state.installTimeline();
+                state.playerBack();
+            });
+            assert.equal(await h.page.evaluate(() => Lampa.Timeline.watchedEpisode(state.sharedCard, 1, 2, true).time), 1080);
+            await longPress(h.page, 1); await choose(h.page, 2);
+            await choose(h.page, 1);
+            assert.equal(await h.page.evaluate(() => state.plays[1].timeline.time), 0, 'old URL resume must not override an explicit shared reset');
+            await h.page.close();
+            console.log('PASS old Umedia resume preserved and saved under shared identity; reset stays reset');
+
+            h = await harness(browser, seriesResponses);
+            await h.page.evaluate(card => {
+                const old = Object.assign({}, card, {original_name: 'Old Shared Show'});
+                Lampa.Timeline.watchedEpisode(old, 1, 2, true).handler(50, 1200, 2400);
+            }, card);
+            await season(h.page, card); await choose(h.page, 1);
+            assert.equal(await h.page.evaluate(() => state.plays[0].timeline.time), 1200, 'card identity recovers progress after a title change');
+            await h.page.close();
+            console.log('PASS canonical card/season/episode metadata restores renamed-title progress');
+        }
 
         h = await harness(browser, {'search:Test': xml([
             {title: '<img src=x onerror="window.compromised=true">Test & More', type: 'video', folder: folder(20)},
