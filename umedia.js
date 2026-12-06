@@ -1,9 +1,9 @@
-/* Umedia for Lampa 0.1.0 — direct playback, no backend or runtime dependencies. */
+/* Umedia for Lampa 0.1.1 — direct playback, no backend or runtime dependencies. */
 (function () {
     'use strict';
 
     if (window.umedia_plugin) return;
-    window.umedia_plugin = {version: '0.1.0'};
+    window.umedia_plugin = {version: '0.1.1'};
 
     var endpoint = 'https://umedia.click/modules/tv/search.php';
     var activeSession;
@@ -337,7 +337,7 @@
         root = $(root);
         if (root.find('.view--umedia').length) return;
         var button = $('<div class="full-start__button selector view--umedia" data-subtitle="Прямой просмотр у провайдера">' +
-            '<svg viewBox="0 0 24 24" fill="none"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>' +
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 36" fill="none" aria-hidden="true"><path d="M3.689 7.17c2.037 0 3.688-1.605 3.688-3.585S5.726 0 3.69 0C1.65 0 0 1.605 0 3.585S1.651 7.17 3.689 7.17Z" fill="#F18700"/><path d="M23.2 2.126v19.697c0 4.365-3.656 7.914-8.143 7.914-4.488 0-8.143-3.552-8.143-7.914V8.956a6.515 6.515 0 0 1-3.222.849 6.477 6.477 0 0 1-3.222-.85v12.868C.47 29.639 7.015 36 15.057 36c8.041 0 14.586-6.361 14.586-14.177V2.126h-6.444Z" fill="currentColor"/></svg>' +
             '<span>Смотреть в Umedia</span></div>');
         button.on('hover:enter', function () { open(event.data.movie); });
         var container = root.find('.full-start-new__buttons').first();
@@ -354,7 +354,7 @@
         initialized = true;
         Lampa.Listener.follow('full', addButton);
         Lampa.Manifest.plugins = {
-            type: 'video', version: '0.1.0', name: 'Umedia',
+            type: 'video', version: '0.1.1', name: 'Umedia',
             description: 'Видеотека провайдера umedia.click',
             onContextMenu: function () { return {name: 'Смотреть в Umedia', description: 'Прямой просмотр у провайдера'}; },
             onContextLauch: open
