@@ -12,7 +12,10 @@ const xml = entries => '<?xml version="1.0"?><items>' + entries.map(e => '<chann
     '<title><![CDATA[' + e.title + ']]></title>' +
     '<description><![CDATA[<div data-parsing="year">' + (e.year || '') + '</div>' +
     '<div data-parsing="category">' + (e.type || '') + '</div>' +
-    '<div data-parsing="title-original">' + (e.original || '') + '</div>]]></description>' +
+    '<div data-parsing="title-original">' + (e.original || '') + '</div>' +
+    '<div data-parsing="video-quality">' + (e.quality || '') + '</div>' +
+    '<div data-parsing="video-format">' + (e.format || '') + '</div>' +
+    (e.voices || []).map((voice, i) => '<div data-parsing="voice-acting-' + (i + 1) + '">' + voice + '</div>').join('') + ']]></description>' +
     (e.folder ? '<playlist_url><![CDATA[' + e.folder + ']]></playlist_url>' : '') +
     (e.stream ? '<stream_url><![CDATA[' + e.stream + ']]></stream_url>' : '') + '</channel>').join('') + '</items>';
 const folder = id => base + '?cat_id=' + id;
@@ -53,9 +56,11 @@ async function harness(browser, responses, ready = true, live = false) {
                 send: (name, value) => (state.listeners[name] || []).forEach(fn => fn(value))},
             Manifest: {},
             Select: {show: options => {state.menu = options; state.focus = 'select';}, opened: () => !!state.menu, hide: () => {state.menu = null;}},
-            Modal: {open: options => {state.modal = options; state.focus = 'modal';}, close: () => {state.modal = null;}},
+            Modal: {open: options => {state.modal = options; state.focus = 'modal';}, close: () => {state.modal = null;}, opened: () => !!state.modal},
             Template: {get: () => $('<div>Загрузка…</div>')},
-            Controller: {enabled: () => ({name: state.focus}), toggle: name => {state.focus = name;}},
+            Controller: {enabled: () => ({name: state.focus}), toggle: name => {state.focus = name; if (name === 'content' && state.controller) state.controller.toggle();},
+                add: (name, value) => {if (name === 'content') state.controller = value;}, collectionSet: () => {},
+                collectionFocus: (target, html) => (target ? $(target) : html.find('.selector').first()).trigger('hover:focus')},
             Input: {edit: (options, callback) => {state.input = {options, callback};}},
             Noty: {show: message => state.notices.push(message)},
             Timeline: {view: hash => ({hash})},
@@ -64,6 +69,30 @@ async function harness(browser, responses, ready = true, live = false) {
             Favorite: {add: (where, card) => state.history.push({where, card})},
             Player: {play: data => {state.plays.push(data);}, playlist: data => {state.playlist = data;}, callback: fn => {state.playerBack = fn;}}
         };
+        state.components = {};
+        state.active = {component: 'full', activity: {}};
+        Lampa.Component = {add: (name, ctor) => {state.components[name] = ctor;}};
+        Lampa.Activity = {
+            active: () => state.active,
+            push: object => {
+                const component = new state.components[object.component](object);
+                component.activity = {loader: status => {state.loading = status;}, component};
+                state.active = {component: object.component, activity: component.activity};
+                state.component = component;
+                $('body').append(component.create());
+                component.start();
+            },
+            backward: () => {if (state.component) state.component.destroy(); state.component = null; state.active = {component: 'full', activity: {}}; state.focus = 'content';}
+        };
+        Lampa.Scroll = function () {
+            const html = $('<div class="scroll"><div class="scroll-body"></div></div>');
+            this.render = () => html;
+            this.clear = () => html.find('.scroll-body').empty();
+            this.append = item => html.find('.scroll-body').append(item);
+            this.update = this.minus = () => {};
+            this.destroy = () => html.remove();
+        };
+        window.Navigator = {move: () => {}, canmove: () => true};
         Object.defineProperty(Lampa.Manifest, 'plugins', {set: value => state.manifests.push(value)});
         state.emit = (name, event) => (state.listeners[name] || []).forEach(fn => fn(event));
         state.card = card => state.emit('full', {type: 'complite', data: {movie: card}, object: {activity: {render: () => $('#card')}}});
@@ -95,20 +124,29 @@ async function open(page, card) {
     await page.evaluate(card => {state.card(card); $('.view--umedia').trigger('hover:enter');}, card);
 }
 async function menu(page, title) {
-    await page.waitForFunction(title => state.menu && state.menu.title.includes(title) && !state.modal, title, {timeout: 15000});
-    return page.evaluate(() => ({title: state.menu.title, items: state.menu.items.map(i => ({title: i.title, subtitle: i.subtitle}))}));
+    await page.waitForFunction(title => !state.loading && !state.modal && (state.menu ? state.menu.title.includes(title) : $('.umedia-source__title').text().includes(title)), title, {timeout: 15000});
+    return page.evaluate(() => state.menu ? {title: state.menu.title, items: state.menu.items.map(i => ({title: i.title, subtitle: i.subtitle}))} :
+        {title: $('.umedia-source__title').text(), items: $('.umedia-source__row').map(function () {
+            return {title: $(this).find('.umedia-source__row-title').text(), subtitle: $(this).find('.umedia-source__row-subtitle').text()};
+        }).get()});
 }
 async function choose(page, index) {
-    await page.evaluate(index => {const options = state.menu; state.menu = null; options.onSelect(options.items[index]);}, index);
+    await page.evaluate(index => {if (state.menu) {const options = state.menu; state.menu = null; options.onSelect(options.items[index]);}
+        else $('.umedia-source__row').eq(index).trigger('hover:enter');}, index);
 }
 async function longPress(page, index) {
-    await page.evaluate(index => state.menu.onLong(state.menu.items[index]), index);
+    await page.evaluate(index => {if (state.menu) state.menu.onLong(state.menu.items[index]); else $('.umedia-source__row').eq(index).trigger('hover:long');}, index);
 }
 async function season(page, card) {
     await open(page, card);
     await menu(page, 'выберите совпадение'); await choose(page, 0);
-    await menu(page, 'Сериал'); await choose(page, 0);
     await menu(page, 'Сезон');
+}
+async function filter(page, key, value) {
+    await page.evaluate(key => $('.umedia-source__filter').filter(function () {return $(this).data('umedia_key') === 'filter:' + key;}).trigger('hover:enter'), key);
+    const index = await page.evaluate(value => state.menu.items.findIndex(item => item.value === value), value);
+    assert(index >= 0, 'filter option exists: ' + key + '=' + value);
+    await choose(page, index);
 }
 
 (async () => {
@@ -158,7 +196,7 @@ async function season(page, card) {
         assert.match(decodeURIComponent(playback.plays[0].url), /^https:\/\/cdn8\.umedia\.click\/MediaD\/Дюна 2021 UHD.mkv$/);
         await h.page.evaluate(() => state.playerBack());
         await menu(h.page, 'Дюна');
-        await h.page.evaluate(() => state.menu.onBack());
+        await h.page.evaluate(() => state.controller.back());
         await menu(h.page, 'выберите совпадение');
         assert.deepEqual(h.errors, []);
         await h.page.close();
@@ -204,7 +242,6 @@ async function season(page, card) {
         }, nativePlaylistSource);
         await open(h.page, {name: 'Сериал', first_air_date: '2020-01-01'});
         await menu(h.page, 'выберите совпадение'); await choose(h.page, 0);
-        await menu(h.page, 'Сериал'); await choose(h.page, 0);
         await menu(h.page, 'Сезон'); await choose(h.page, 3);
         playback = await h.page.evaluate(() => ({play: state.plays[0], playlist: state.playlist}));
         assert.deepEqual(playback.playlist.map(x => x.episode), [1, 2, 3]);
@@ -232,6 +269,54 @@ async function season(page, card) {
         assert.deepEqual(h.errors, []);
         await h.page.close();
         console.log('PASS series, seasons, episode ordering and selected encode');
+
+        const mosgaz = {id: 27121, source: 'tmdb', name: 'Мосгаз. Дело №12. Южный порт', original_name: 'Мосгаз. Дело №12. Южный порт', first_air_date: '2026-01-01'};
+        const mosgazFiles = Array.from({length: 8}, (_, i) => ({title: mosgaz.name + '. ' + (i + 1) + ' серия',
+            type: 'serial', year: '2026', quality: 'HD 1080p', voices: ['Оригинал [русский]'], stream: stream(mosgaz.name + '. ' + (i + 1) + ' серия.mkv')}));
+        h = await harness(browser, {
+            ['search:' + mosgaz.name]: xml([{title: mosgaz.name, type: 'serial', year: '2026', folder: folder(27121)}]),
+            [folder(27121)]: xml(mosgazFiles)
+        });
+        await open(h.page, mosgaz); await menu(h.page, 'выберите совпадение'); await choose(h.page, 0);
+        m = await menu(h.page, 'Сезон');
+        assert.equal(m.items.length, 8);
+        assert.equal(m.items[3].title, 'Серия 4');
+        assert.match(await h.page.locator('.umedia-source__filters').innerText(), /1080p/);
+        assert.doesNotMatch(await h.page.locator('.umedia-source__filters').innerText(), /4K/);
+        await choose(h.page, 3);
+        assert.deepEqual(await h.page.evaluate(() => [state.plays[0].season, state.plays[0].episode,
+            state.plays[0].playlist.map(item => item.episode), state.plays[0].playlist.length]), [1, 4, [1, 2, 3, 4, 5, 6, 7, 8], 8]);
+        if (nativeTimelineSource) {
+            assert.equal(await h.page.evaluate(card => state.plays[0].timeline.hash === Lampa.Timeline.watchedEpisode(card, 1, 4, true).hash, mosgaz), true);
+            assert.equal(await h.page.evaluate(() => new Set(state.playlist.map(item => item.timeline.hash)).size), 8);
+        }
+        assert.deepEqual(h.errors, []);
+        await h.page.close();
+        console.log('PASS Mosgaz regression: Russian episode numbers, case №12 is not season 12, episode 4 launches all 8 episodes with distinct progress');
+
+        const variants = [];
+        for (const n of [1, 2]) for (const quality of ['720p', '1080p', '4K']) {
+            for (const voice of ['Оригинал', 'Дубляж']) variants.push({title: 'Сериал s01e0' + n, type: 'serial',
+                quality, voices: [voice], format: quality === '4K' || voice === 'Дубляж' ? 'HDR10' : '',
+                stream: stream('Сериал s01e0' + n + ' ' + quality + ' ' + voice + '.mkv')});
+        }
+        h = await harness(browser, {'search:Сериал': xml([{title: 'Сериал', type: 'serial', folder: folder(50)}]),
+            [folder(50)]: xml([{title: 'Сезон 01', folder: folder(51)}, {title: 'Сезон 02', folder: folder(52)}]),
+            [folder(51)]: xml(variants),
+            [folder(52)]: xml([{title: 'Сериал s02e01', type: 'serial', quality: '720p', voices: ['Оригинал'], stream: stream('Сериал s02e01.mkv')}])});
+        await season(h.page, {name: 'Сериал', first_air_date: '2020-01-01'});
+        await filter(h.page, 'quality', '1080p'); await filter(h.page, 'voices', 'Дубляж'); await filter(h.page, 'hdr', 'HDR');
+        m = await menu(h.page, 'Сезон'); assert.equal(m.items.length, 2);
+        await choose(h.page, 1);
+        assert.deepEqual(await h.page.evaluate(() => [state.plays[0].episode, state.playlist.length]), [2, 2]);
+        assert(await h.page.evaluate(() => state.playlist.every(item => decodeURIComponent(item.url).includes('1080p Дубляж'))));
+        await h.page.evaluate(() => state.playerBack());
+        await filter(h.page, 'season', 1);
+        m = await menu(h.page, 'Сезон 02'); assert.equal(m.items.length, 1);
+        assert.match(await h.page.locator('.umedia-source__filters').innerText(), /720p/);
+        assert.deepEqual(h.errors, []);
+        await h.page.close();
+        console.log('PASS full source screen: quality, voice, HDR and season filters; complete filtered playlist and invalid-filter reset');
 
         if (nativeTimelineSource) {
             const card = {id: 73, source: 'tmdb', name: 'Сериал', original_name: 'Shared Show', first_air_date: '2020-01-01'};
@@ -340,7 +425,7 @@ async function season(page, card) {
         ])});
         await open(h.page, {title: 'Test'}); m = await menu(h.page, 'выберите совпадение');
         assert.equal(m.items.length, 2);
-        assert.equal(m.items[0].title, 'Test &amp; More');
+        assert.equal(m.items[0].title, 'Test & More');
         assert.equal(await h.page.evaluate(() => !!window.compromised), false);
         await h.page.close();
         console.log('PASS inert provider HTML, escaped UI and URL allowlist');
@@ -349,7 +434,7 @@ async function season(page, card) {
         await open(h.page, {title: 'Empty'}); await menu(h.page, 'ничего не найдено'); await choose(h.page, 0);
         await h.page.evaluate(() => state.input.callback('Ёлки & друзья'));
         m = await menu(h.page, 'ничего не найдено');
-        assert.match(m.items[0].subtitle, /Ёлки &amp; друзья/);
+        assert.match(m.items[0].subtitle, /Ёлки & друзья/);
         await h.page.close();
         console.log('PASS empty results and manual search encoding');
 
@@ -367,7 +452,7 @@ async function season(page, card) {
         const slowRequest = h.page.waitForRequest(u => u.url().includes('search=Slow'));
         await open(h.page, {title: 'Slow'});
         await slowRequest;
-        await h.page.evaluate(() => state.modal.onBack());
+        await h.page.evaluate(() => state.controller.back());
         release();
         await h.page.waitForTimeout(100);
         assert.deepEqual(await h.page.evaluate(() => [state.menu, state.modal, state.focus, state.plays.length]), [null, null, 'content', 0]);
@@ -384,9 +469,8 @@ async function season(page, card) {
                 m = await menu(h.page, 'выберите совпадение');
                 assert(m.items.length > 1, 'live search found a provider title');
                 await choose(h.page, 0);
-                await h.page.waitForFunction(() => state.menu && !state.modal);
+                await h.page.waitForFunction(() => !state.loading && !state.modal && $('.umedia-source__row').length);
                 if (card.name) {
-                    await choose(h.page, 0);
                     await menu(h.page, 'Сезон');
                 }
                 await choose(h.page, 0);
