@@ -15,7 +15,9 @@ const xml = entries => '<?xml version="1.0"?><items>' + entries.map(e => '<chann
     '<div data-parsing="title-original">' + (e.original || '') + '</div>' +
     '<div data-parsing="video-quality">' + (e.quality || '') + '</div>' +
     '<div data-parsing="video-format">' + (e.format || '') + '</div>' +
-    (e.voices || []).map((voice, i) => '<div data-parsing="voice-acting-' + (i + 1) + '">' + voice + '</div>').join('') + ']]></description>' +
+    '<div data-parsing="time-min">' + (e.minutes || '') + '</div>' +
+    (e.voices || []).map((voice, i) => '<div data-parsing="voice-acting-' + (i + 1) + '">' + voice + '</div>' +
+        '<div data-parsing="voice-acting-format-' + (i + 1) + '">' + ((e.audioFormats || [])[i] || '') + '</div>').join('') + ']]></description>' +
     (e.folder ? '<playlist_url><![CDATA[' + e.folder + ']]></playlist_url>' : '') +
     (e.stream ? '<stream_url><![CDATA[' + e.stream + ']]></stream_url>' : '') + '</channel>').join('') + '</items>';
 const folder = id => base + '?cat_id=' + id;
@@ -55,7 +57,8 @@ async function harness(browser, responses, ready = true, live = false) {
             Listener: {follow: (name, fn) => (state.listeners[name] ||= []).push(fn),
                 send: (name, value) => (state.listeners[name] || []).forEach(fn => fn(value))},
             Manifest: {},
-            Select: {show: options => {state.menu = options; state.focus = 'select';}, opened: () => !!state.menu, hide: () => {state.menu = null;}},
+            Select: {show: options => {state.menu = options; state.focus = 'select';}, opened: () => !!state.menu,
+                hide: () => {state.menu = null;}, close: () => {state.menu = null;}},
             Modal: {open: options => {state.modal = options; state.focus = 'modal';}, close: () => {state.modal = null;}, opened: () => !!state.modal},
             Template: {get: () => $('<div>Загрузка…</div>')},
             Controller: {enabled: () => ({name: state.focus}), toggle: name => {state.focus = name; if (name === 'content' && state.controller) state.controller.toggle();},
@@ -87,9 +90,33 @@ async function harness(browser, responses, ready = true, live = false) {
         Lampa.Scroll = function () {
             const html = $('<div class="scroll"><div class="scroll-body"></div></div>');
             this.render = () => html;
+            this.body = () => html.find('.scroll-body');
             this.clear = () => html.find('.scroll-body').empty();
             this.append = item => html.find('.scroll-body').append(item);
             this.update = this.minus = () => {};
+            this.destroy = () => html.remove();
+        };
+        Lampa.Explorer = function () {
+            const html = $('<div class="explorer"><div class="explorer__left"></div><div class="explorer__files-head"></div><div class="explorer__files-body"></div></div>');
+            this.render = () => html;
+            this.appendHead = item => html.find('.explorer__files-head').append(item);
+            this.appendFiles = item => html.find('.explorer__files-body').append(item);
+            this.toggle = () => {state.focus = 'explorer';};
+            this.destroy = () => html.remove();
+        };
+        Lampa.Filter = function () {
+            state.filter = this;
+            const html = $('<div><div class="filter--search selector"><div></div></div><div class="filter--filter selector"><div></div></div></div>');
+            const data = {};
+            this.render = () => html;
+            this.set = (key, value) => {data[key] = value;};
+            this.get = key => data[key];
+            this.chosen = (key, value) => html.find('.filter--' + key + ' div').html(value.join(', '));
+            this.empty = () => $('<div>Уточнить поиск</div>');
+            this.show = (title, type) => Lampa.Select.show({title, items: data[type], onBack: this.onBack,
+                onSelect: group => Lampa.Select.show({title: group.title, items: group.items, onBack: this.onBack,
+                    onSelect: item => this.onSelect(type, group, item)})});
+            html.find('.filter--filter').on('hover:enter', () => this.show('Фильтр', 'filter'));
             this.destroy = () => html.remove();
         };
         window.Navigator = {move: () => {}, canmove: () => true};
@@ -143,10 +170,14 @@ async function season(page, card) {
     await menu(page, 'Сезон');
 }
 async function filter(page, key, value) {
-    await page.evaluate(key => $('.umedia-source__filter').filter(function () {return $(this).data('umedia_key') === 'filter:' + key;}).trigger('hover:enter'), key);
+    await page.evaluate(() => state.filter.show('Фильтр', 'filter'));
+    const group = await page.evaluate(key => state.menu.items.findIndex(item => item.stype === key), key);
+    assert(group >= 0, 'native filter group exists: ' + key);
+    await choose(page, group);
     const index = await page.evaluate(value => state.menu.items.findIndex(item => item.value === value), value);
     assert(index >= 0, 'filter option exists: ' + key + '=' + value);
     await choose(page, index);
+    await page.waitForTimeout(25);
 }
 
 (async () => {
@@ -281,8 +312,8 @@ async function filter(page, key, value) {
         m = await menu(h.page, 'Сезон');
         assert.equal(m.items.length, 8);
         assert.equal(m.items[3].title, 'Серия 4');
-        assert.match(await h.page.locator('.umedia-source__filters').innerText(), /1080p/);
-        assert.doesNotMatch(await h.page.locator('.umedia-source__filters').innerText(), /4K/);
+        assert.match(m.items[3].subtitle, /1080p/);
+        assert.doesNotMatch(m.items[3].subtitle, /4K/);
         await choose(h.page, 3);
         assert.deepEqual(await h.page.evaluate(() => [state.plays[0].season, state.plays[0].episode,
             state.plays[0].playlist.map(item => item.episode), state.plays[0].playlist.length]), [1, 4, [1, 2, 3, 4, 5, 6, 7, 8], 8]);
@@ -293,6 +324,26 @@ async function filter(page, key, value) {
         assert.deepEqual(h.errors, []);
         await h.page.close();
         console.log('PASS Mosgaz regression: Russian episode numbers, case №12 is not season 12, episode 4 launches all 8 episodes with distinct progress');
+
+        const filmVersions = ['720p', '1080p', '2160p', 'DVDRip'].map(q => ({title: 'Фильм', type: 'video', year: '2014', minutes: 100,
+            quality: q, format: q === 'DVDRip' ? 'MPEG-4 Visual, 720x304' : '',
+            voices: ['Дубляж', 'Оригинал [английский]'], audioFormats: ['AC-3 5.1', 'AAC 2.0'], stream: stream('Фильм ' + q + '.mkv')}));
+        filmVersions.push({title: 'Фильм', type: 'video', year: '2014', minutes: 120, quality: '480p', stream: stream('Фильм Extended 480p.mkv')});
+        h = await harness(browser, {'search:Фильм': xml([{title: 'Фильм', folder: folder(70)}]), 'search:Film': xml([]), [folder(70)]: xml(filmVersions)});
+        await open(h.page, {title: 'Фильм', original_title: 'Film', release_date: '2014-01-01'});
+        await menu(h.page, 'выберите совпадение'); await choose(h.page, 0); await menu(h.page, 'Фильм');
+        assert.match((await menu(h.page, 'Фильм')).items[3].subtitle, /SD/);
+        assert.doesNotMatch((await menu(h.page, 'Фильм')).items[3].subtitle, /720p/);
+        await choose(h.page, 0);
+        assert.deepEqual(await h.page.evaluate(() => Object.keys(state.plays[0].quality).map(k => k.replace('\u200b', '')).sort()), ['1080p', '2160p', '720p', 'SD']);
+        assert.deepEqual(await h.page.evaluate(() => state.plays[0].translate.tracks.map(t => [t.name, t.label])), [['Дубляж', 'AC-3 5.1'], ['Оригинал [английский]', 'AAC 2.0']]);
+        assert.equal(await h.page.evaluate(() => state.playlist.length), 1);
+        await h.page.evaluate(() => state.playerBack());
+        await filter(h.page, 'quality', '720p');
+        assert.equal((await menu(h.page, 'Фильм')).items.length, 1);
+        assert.deepEqual(h.errors, []);
+        await h.page.close();
+        console.log('PASS movie qualities 720p/1080p/4K, native audio metadata, DVD is SD, different cuts excluded, single-movie playlist');
 
         const variants = [];
         for (const n of [1, 2]) for (const quality of ['720p', '1080p', '4K']) {
@@ -313,7 +364,7 @@ async function filter(page, key, value) {
         await h.page.evaluate(() => state.playerBack());
         await filter(h.page, 'season', 1);
         m = await menu(h.page, 'Сезон 02'); assert.equal(m.items.length, 1);
-        assert.match(await h.page.locator('.umedia-source__filters').innerText(), /720p/);
+        assert.match(m.items[0].subtitle, /720p/);
         assert.deepEqual(h.errors, []);
         await h.page.close();
         console.log('PASS full source screen: quality, voice, HDR and season filters; complete filtered playlist and invalid-filter reset');

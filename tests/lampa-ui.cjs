@@ -57,7 +57,8 @@ for (const name of assets) {
             Lampa.Storage.set('player', 'lampa');
             Lampa.Storage.set('player_timecode', 'continue');
             const card = {id: 90027121, source: 'tmdb', name: 'Мосгаз. Дело №12. Южный порт',
-                original_name: 'Мосгаз. Дело №12. Южный порт', first_air_date: '2026-01-01', number_of_seasons: 1};
+                original_name: 'Мосгаз. Дело №12. Южный порт', first_air_date: '2026-01-01', number_of_seasons: 1,
+                img: 'https://umedia.click/images/catalog/27121_img.jpg'};
             for (const n of [1, 2, 3]) Lampa.Timeline.watchedEpisode(card, 1, n, true).handler(95, 2280, 2400);
             Lampa.Activity.push({component: 'umedia_source', title: 'Umedia', url: '', movie: card, page: 1});
             return {active: Lampa.Activity.active().component, registered: !!Lampa.Component.get('umedia_source'), version: window.umedia_plugin.version};
@@ -67,7 +68,11 @@ for (const name of assets) {
         await page.waitForFunction(() => $('.umedia-source__row').length === 8 && !Lampa.Modal.opened());
         await page.waitForFunction(() => !document.querySelector('.activity--load'));
         assert.equal(await page.evaluate(() => Lampa.Activity.active().component), 'umedia_source');
-        assert.match(await page.locator('.umedia-source__filters').innerText(), /1080p/);
+        assert.equal(await page.locator('.umedia-source.explorer .explorer__left').count(), 1);
+        assert.equal(await page.locator('.umedia-source .filter--search').count(), 1);
+        await page.locator('.umedia-source .filter--filter').evaluate(el => $(el).trigger('hover:enter'));
+        assert.match(await page.locator('.selectbox').innerText(), /Качество[\s\S]*1080p/);
+        await page.evaluate(() => {Lampa.Select.close(); Lampa.Controller.toggle('content');});
         assert.equal(await page.locator('.umedia-source__row-title').nth(3).innerText(), 'Серия 4');
         assert.match(await page.locator('.umedia-source__row-title').first().innerText(), /✓/);
         await page.waitForTimeout(600); // Let the native activity/loader transition finish before the screenshot.
@@ -90,8 +95,61 @@ for (const name of assets) {
         await page.evaluate(() => Lampa.Player.close());
         await page.waitForFunction(() => !Lampa.Player.opened() && $('.umedia-source__row-subtitle').eq(3).text().includes('Продолжить'));
         assert.equal(await page.locator('.umedia-source__row').count(), 8);
+        console.log('PASS native Explorer + Filter, full season playlist, next/previous and saved resume');
+
+        await page.evaluate(() => {
+            Lampa.Activity.backward();
+        });
+        await page.waitForFunction(() => Lampa.Activity.active().component === 'main' && !document.querySelector('.umedia-source'));
+        await page.evaluate(() => {
+            Lampa.Activity.push({component: 'umedia_source', title: 'UNET', url: '', page: 1,
+                movie: {id: 900899, source: 'tmdb', title: 'Интерстеллар', original_title: 'Interstellar',
+                    release_date: '2014-01-01', img: 'https://umedia.click/images/catalog/899_img.jpg'}});
+        });
+        await page.waitForFunction(() => $('.umedia-source__title').text().includes('выберите совпадение') &&
+            $('.umedia-source__row-title').first().text() === 'Интерстеллар' && !document.querySelector('.activity--load'));
+        await page.locator('.umedia-source__row').first().evaluate(el => $(el).trigger('hover:enter'));
+        await page.waitForFunction(() => $('.umedia-source__row').length === 3 && !document.querySelector('.activity--load'));
+        assert.match(await page.locator('.umedia-source__row-subtitle').nth(2).innerText(), /SD/);
+        assert.doesNotMatch(await page.locator('.umedia-source').innerText(), /720p/);
+        await page.waitForTimeout(600);
+        await page.screenshot({path: path.join(os.tmpdir(), 'umedia-native-movie.png')});
+        await page.locator('.umedia-source__row').nth(1).evaluate(el => $(el).trigger('hover:enter'));
+        await page.waitForFunction(() => Lampa.Player.playdata() && Lampa.Player.playdata().quality && document.querySelector('video').readyState >= 2);
+        assert.deepEqual(await page.evaluate(() => Object.keys(Lampa.Player.playdata().quality).map(k => k.replace('\u200b', '')).sort()), ['1080p', '2160p', 'SD']);
+        assert.match(await page.evaluate(() => decodeURIComponent(Lampa.Player.playdata().url)), /1080p/);
+        assert.equal(await page.evaluate(() => Lampa.Player.playdata().translate.tracks.length), 2);
+        await page.locator('.player-panel__quality').evaluate(el => $(el).trigger('hover:enter'));
+        await page.locator('.selectbox-item').filter({hasText: /2160p/}).evaluate(el => $(el).trigger('hover:enter'));
+        await page.waitForFunction(() => decodeURIComponent(Lampa.Player.playdata().url).includes('2160p') && document.querySelector('video').readyState >= 2);
+        await page.locator('.player-panel__quality').evaluate(el => $(el).trigger('hover:enter'));
+        await page.locator('.selectbox-item').filter({hasText: /1080p/}).evaluate(el => $(el).trigger('hover:enter'));
+        await page.waitForFunction(() => decodeURIComponent(Lampa.Player.playdata().url).includes('1080p') && document.querySelector('video').readyState >= 2);
+        // Chrome lacks Samsung AVPlay. Exercise the native audio menu with two hardware track handles.
+        await page.evaluate(() => {
+            window.testAudio = -1;
+            const tracks = [0, 1].map(index => {
+                const track = {index};
+                Object.defineProperty(track, 'enabled', {get: () => testAudio === index, set: value => {if (value) testAudio = index;}});
+                return track;
+            });
+            Lampa.PlayerVideo.listener.send('tracks', {tracks});
+        });
+        await page.locator('.player-panel__tracks').evaluate(el => $(el).trigger('hover:enter'));
+        assert.match(await page.locator('.selectbox').innerText(), /Лицензия/);
+        await page.locator('.selectbox-item').filter({hasText: /английский/}).evaluate(el => $(el).trigger('hover:enter'));
+        assert.equal(await page.evaluate(() => testAudio), 1);
+        await page.evaluate(() => Lampa.Player.close());
+        await page.waitForFunction(() => !Lampa.Player.opened());
+        await page.locator('.umedia-source .filter--filter').evaluate(el => $(el).trigger('hover:enter'));
+        await page.locator('.selectbox-item').filter({has: page.getByText('Качество', {exact: true})}).evaluate(el => $(el).trigger('hover:enter'));
+        await page.locator('.selectbox-item').filter({has: page.getByText('1080p', {exact: true})}).evaluate(el => $(el).trigger('hover:enter'));
+        await page.waitForFunction(() => $('.umedia-source__row').length === 1 && !Lampa.Select.opened());
+        await page.locator('.umedia-source .filter--search').evaluate(el => $(el).trigger('hover:enter'));
+        assert.match(await page.locator('.selectbox').innerText(), /Interstellar 2014/);
+        await page.evaluate(() => Lampa.Select.close());
         assert.deepEqual(errors, []);
-        console.log('PASS real Lampa UI and native player: Mosgaz → filters → episode 4 of 8 → next 5 → previous 4 → playlist with 8 episodes → saved resume after closing player');
+        console.log('PASS live Interstellar: DVD remains SD, native quality 1080p → 4K → 1080p, audio labels and selection with simulated hardware track handles');
     } catch (err) {
         await page.screenshot({path: path.join(os.tmpdir(), 'umedia-source-ui-failure.png')});
         console.error('UI state:', (await page.locator('body').innerText()).slice(-1800));
