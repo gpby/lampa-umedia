@@ -53,7 +53,7 @@ for (const name of local ? [] : assets) {
         await page.waitForFunction(() => window.appready);
         await page.waitForSelector('.card');
         await page.waitForFunction(() => Lampa.Activity.active().component === 'main' && !document.querySelector('.activity--load'));
-        if (local) await page.waitForFunction(() => window.umedia_plugin && umedia_plugin.version === '0.4.0');
+        if (local) await page.waitForFunction(() => window.umedia_plugin && umedia_plugin.version === '0.4.1');
         else await page.addScriptTag({path: path.resolve(__dirname, '../umedia.js')});
         console.log('Opened source:', await page.evaluate(() => {
             window.lampa_settings.disable_features.ads = true;
@@ -119,6 +119,7 @@ for (const name of local ? [] : assets) {
         });
         await page.waitForFunction(() => $('.umedia-source__row').length === 3 && !document.querySelector('.activity--load'));
         assert.match(await page.locator('.umedia-source__row-subtitle').nth(2).innerText(), /SD/);
+        assert.match(await page.locator('.umedia-source__row .m-resolution').allTextContents().then(a => a.join(' ')), /3840×2160/);
         assert.doesNotMatch(await page.locator('.umedia-source').innerText(), /720p/);
         await page.waitForTimeout(600);
         await page.screenshot({path: path.join(os.tmpdir(), 'umedia-native-movie.png')});
@@ -177,6 +178,26 @@ for (const name of local ? [] : assets) {
             assert.equal(await page.evaluate(() => Lampa.PlayerPlaylist.get().length), count);
             await page.evaluate(() => Lampa.Player.close());
             console.log('PASS actual MobLand card → UNET → ready files in one click, native torrent metadata, season filter and complete season playlist');
+            for (const [title, original, year, size] of [
+                ['Дюна', 'Dune', '2021', '3840×1606'],
+                ['Дюна: Часть вторая', 'Dune: Part Two', '2024', '3840×1600'],
+                ['Аватар', 'Avatar', '2009', '3840×2160'],
+                ['Аватар: Путь воды', 'Avatar: The Way of Water', '2022', '3840×2160']
+            ]) {
+                await page.evaluate(() => Lampa.Activity.backward());
+                await page.waitForFunction(() => !document.querySelector('.umedia-source'));
+                await page.evaluate(({title, original, year}) => Lampa.Activity.push({component: 'umedia_source', title: 'UNET', url: '', page: 1,
+                    movie: {id: 900000, title, original_title: original, release_date: year + '-01-01'}}), {title, original, year});
+                await page.waitForFunction(size => !document.querySelector('.activity--load') && $('.umedia-source__row').first().find('.m-resolution').text().includes(size), size);
+                assert.doesNotMatch(await page.locator('.umedia-source__row .torrent-item__tracker').first().innerText(), /\b\d{3,5}\s*[xх×]\s*\d{3,5}\b/);
+                const badge = page.locator('.umedia-source__row').first().locator('.m-resolution').filter({hasText: size});
+                assert.notEqual(await badge.evaluate(el => getComputedStyle(el).boxShadow), 'none');
+                if (title === 'Дюна: Часть вторая') {
+                    await page.waitForTimeout(500);
+                    await page.screenshot({path: path.join(os.tmpdir(), 'umedia-film-resolution-badges.png')});
+                }
+                console.log('PASS live resolution badge:', title, size);
+            }
         }
         assert.deepEqual(errors, []);
         console.log('PASS live Interstellar: DVD remains SD, native quality 1080p → 4K → 1080p, audio labels and selection with simulated hardware track handles');

@@ -1,9 +1,9 @@
-/* Umedia for Lampa 0.4.0 — direct playback, no backend or runtime dependencies. */
+/* Umedia for Lampa 0.4.1 — direct playback, no backend or runtime dependencies. */
 (function () {
     'use strict';
 
     if (window.umedia_plugin) return;
-    window.umedia_plugin = {version: '0.4.0'};
+    window.umedia_plugin = {version: '0.4.1'};
 
     var endpoint = 'https://umedia.click/modules/tv/search.php';
     var initialized = false;
@@ -45,6 +45,11 @@
 
     function audioCodec(value) {
         return clean(value).split(',')[0];
+    }
+
+    function frameSize(value) {
+        var size = String(value || '').match(/\b(\d{3,5})\s*[xх×*]\s*(\d{3,5})\b/i);
+        return size ? size[1] + '×' + size[2] : '';
     }
 
     function sizeBytes(value) {
@@ -108,6 +113,7 @@
                 codec: videoCodec(meta('video-format')) || 'Не указано',
                 audio: tracks.map(function (track) { return audioCodec(track.label) || 'Не указано'; }),
                 video: meta('video-format'),
+                resolution: frameSize(meta('video-format')) || frameSize(technical),
                 subtitles: meta('subtitles'),
                 size: meta('size'),
                 minutes: Number(meta('time-min')) || 0,
@@ -262,6 +268,7 @@
                         badges.append(serial);
                     }
                     badge({'1080p': 'FHD', '720p': 'HD'}[entry.quality] || entry.quality, 'm-resolution');
+                    badge(entry.resolution, 'm-resolution');
                     badge(entry.hdr, 'm-resolution');
                     badge(entry.codec, 'm-video', entry.video);
                     (entry.tracks || []).forEach(function (track) {
@@ -622,7 +629,8 @@
             var menu = visible.map(function (entry) {
                 var view = entry.stream ? progress(entry) : null;
                 var ep = entry.stream ? episodeInfo(entry) : null;
-                var details = [view ? progressLabel(view) : '', 'UNET', entry.year, entry.minutes ? entry.minutes + ' мин.' : '', entry.video];
+                var video = clean((entry.video || '').replace(/\b\d{3,5}\s*[xх×*]\s*\d{3,5}\b/gi, '').replace(/,\s*,/g, ',').replace(/^[,\s]+|[,\s]+$/g, ''));
+                var details = [view ? progressLabel(view) : '', 'UNET', entry.year, entry.minutes ? entry.minutes + ' мин.' : '', video];
                 if (!entry.stream) details.push('Открыть раздел');
                 return {
                     title: escape((view && view.percent >= 90 ? '✓ ' : '') + (ep ? 'Серия ' + ep.episode : filename(entry).replace(/\.(mkv|mp4|avi|m4v|mov|ts|m3u8)$/i, '') || entry.title)),
@@ -716,7 +724,7 @@
         Lampa.Component.add('umedia_source', SourceScreen);
         Lampa.Listener.follow('full', addButton);
         Lampa.Manifest.plugins = {
-            type: 'video', version: '0.4.0', name: 'Umedia',
+            type: 'video', version: '0.4.1', name: 'Umedia',
             description: 'Видеотека провайдера umedia.click',
             onContextMenu: function () { return {name: 'Смотреть в Umedia', description: 'Прямой просмотр у провайдера'}; },
             onContextLauch: open

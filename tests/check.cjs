@@ -330,13 +330,18 @@ async function filter(page, key, value) {
         console.log('PASS unique title/year/type goes directly from card button to ready files');
 
         const filmVersions = ['720p', '1080p', '2160p', 'DVDRip'].map(q => ({title: 'Фильм', type: 'video', year: '2014', minutes: 100,
-            quality: q, format: q === 'DVDRip' ? 'MPEG-4 Visual, 720x304' : 'H264/AVC',
+            quality: q, format: {'DVDRip': 'MPEG-4 Visual, 720x304', '720p': 'H264/AVC, 1280 x 544',
+                '1080p': 'H264/AVC, 1920х816', '2160p': 'HEVC, 3840 × 1600'}[q],
             size: q === '2160p' ? '20 ГБ' : '2 ГБ', subtitles: 'русские',
             voices: ['Дубляж', 'Оригинал [английский]'], audioFormats: ['AC-3 5.1', 'AAC 2.0'], stream: stream('Фильм ' + q + '.mkv')}));
         filmVersions.push({title: 'Фильм', type: 'video', year: '2014', minutes: 120, quality: '480p', stream: stream('Фильм Extended 480p.mkv')});
         h = await harness(browser, {'search:Фильм': xml([{title: 'Фильм', folder: folder(70)}]), 'search:Film': xml([]), [folder(70)]: xml(filmVersions)});
         await open(h.page, {title: 'Фильм', original_title: 'Film', release_date: '2014-01-01'});
         await menu(h.page, 'выберите совпадение'); await choose(h.page, 0); await menu(h.page, 'Фильм');
+        assert.deepEqual(await h.page.evaluate(() => $('.umedia-source__row').slice(0, 4).map(function () {
+            return $(this).find('.m-resolution').map(function () {return $(this).text();}).get().find(s => s.includes('×'));
+        }).get()), ['1280×544', '1920×816', '3840×1600', '720×304']);
+        assert.doesNotMatch(await h.page.locator('.torrent-item__tracker').first().innerText(), /1280\s*x\s*544/);
         assert.match((await menu(h.page, 'Фильм')).items[3].subtitle, /SD/);
         assert.doesNotMatch((await menu(h.page, 'Фильм')).items[3].subtitle, /720p/);
         await choose(h.page, 0);
