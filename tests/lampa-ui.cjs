@@ -6,6 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const {execFileSync} = require('node:child_process');
 const {chromium} = require('playwright');
+const local = process.argv.includes('--local');
 
 const root = path.join(os.tmpdir(), 'umedia-lampa-web');
 const clip = path.join(root, 'test-video.mp4');
@@ -16,7 +17,7 @@ if (!fs.existsSync(clip)) execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', 
 const assets = ['index.html', 'app.min.js', 'css/app.css', 'vender/scrollbar/jquery.scrollbar.css',
     'vender/keypad/style.css', 'webos/webOSTV.js', 'vender/jquery/jquery.js', 'vender/notify/notify.js',
     'vender/scrollbar/jquery.scrollbar.js', 'vender/navigator/navigator.js', 'vender/keypad/keypad.js'];
-for (const name of assets) {
+for (const name of local ? [] : assets) {
     const file = path.join(root, name);
     if (!fs.existsSync(file)) {
         fs.mkdirSync(path.dirname(file), {recursive: true});
@@ -35,7 +36,8 @@ for (const name of assets) {
     page.on('response', response => {if (response.url().includes('umedia.click/modules/tv/')) console.log('Catalog:', response.status(), response.url());});
     try {
         await page.addInitScript(() => localStorage.setItem('remove_white_and_demo', 'true'));
-        await page.route('https://umedia-lampa-test.invalid/**', async route => {
+        if (local) await page.route('**/umedia.js*', route => route.fulfill({path: path.resolve(__dirname, '../umedia.js'), contentType: 'application/javascript'}));
+        else await page.route('https://umedia-lampa-test.invalid/**', async route => {
             const name = new URL(route.request().url()).pathname;
             const file = path.join(root, name === '/' ? 'index.html' : name);
             if (fs.existsSync(file) && fs.statSync(file).isFile()) await route.fulfill({path: file,
@@ -44,14 +46,15 @@ for (const name of assets) {
         });
         // Exercise the real video lifecycle without downloading any provider media.
         await page.route(/https?:\/\/cdn\d+\.umedia\.click\//, route => route.fulfill({path: clip, contentType: 'video/mp4'}));
-        await page.goto('https://umedia-lampa-test.invalid/', {waitUntil: 'domcontentloaded'});
+        await page.goto(local ? 'http://127.0.0.1:9118/' : 'https://umedia-lampa-test.invalid/', {waitUntil: 'domcontentloaded'});
         await page.waitForFunction(() => window.Lampa);
         const language = page.getByText('Русский', {exact: true});
         if (await language.isVisible()) await language.click();
         await page.waitForFunction(() => window.appready);
         await page.waitForSelector('.card');
         await page.waitForFunction(() => Lampa.Activity.active().component === 'main' && !document.querySelector('.activity--load'));
-        await page.addScriptTag({path: path.resolve(__dirname, '../umedia.js')});
+        if (local) await page.waitForFunction(() => window.umedia_plugin && umedia_plugin.version === '0.4.0');
+        else await page.addScriptTag({path: path.resolve(__dirname, '../umedia.js')});
         console.log('Opened source:', await page.evaluate(() => {
             window.lampa_settings.disable_features.ads = true;
             Lampa.Storage.set('player', 'lampa');
@@ -63,13 +66,21 @@ for (const name of assets) {
             Lampa.Activity.push({component: 'umedia_source', title: 'Umedia', url: '', movie: card, page: 1});
             return {active: Lampa.Activity.active().component, registered: !!Lampa.Component.get('umedia_source'), version: window.umedia_plugin.version};
         }));
-        await page.waitForFunction(() => $('.umedia-source__title').text().includes('выберите совпадение'));
-        await page.locator('.umedia-source__row').first().evaluate(el => $(el).trigger('hover:enter'));
         await page.waitForFunction(() => $('.umedia-source__row').length === 8 && !Lampa.Modal.opened());
         await page.waitForFunction(() => !document.querySelector('.activity--load'));
         assert.equal(await page.evaluate(() => Lampa.Activity.active().component), 'umedia_source');
         assert.equal(await page.locator('.umedia-source.explorer .explorer__left').count(), 1);
         assert.equal(await page.locator('.umedia-source .filter--search').count(), 1);
+        assert.equal(await page.locator('.umedia-source .torrent-item__title').count(), 8);
+        assert.equal(await page.locator('.umedia-source .m-general').count(), 8);
+        assert.equal(await page.locator('.umedia-source .m-audio').count(), 8);
+        assert.equal(await page.evaluate(() => {
+            const reference = $('<div class="torrent-item__title">Reference</div>').appendTo('.umedia-source');
+            const expected = getComputedStyle(reference[0]).fontSize;
+            const actual = getComputedStyle(document.querySelector('.umedia-source__row-title')).fontSize;
+            reference.remove();
+            return actual === expected;
+        }), true);
         await page.locator('.umedia-source .filter--filter').evaluate(el => $(el).trigger('hover:enter'));
         assert.match(await page.locator('.selectbox').innerText(), /Качество[\s\S]*1080p/);
         await page.evaluate(() => {Lampa.Select.close(); Lampa.Controller.toggle('content');});
@@ -106,9 +117,6 @@ for (const name of assets) {
                 movie: {id: 900899, source: 'tmdb', title: 'Интерстеллар', original_title: 'Interstellar',
                     release_date: '2014-01-01', img: 'https://umedia.click/images/catalog/899_img.jpg'}});
         });
-        await page.waitForFunction(() => $('.umedia-source__title').text().includes('выберите совпадение') &&
-            $('.umedia-source__row-title').first().text() === 'Интерстеллар' && !document.querySelector('.activity--load'));
-        await page.locator('.umedia-source__row').first().evaluate(el => $(el).trigger('hover:enter'));
         await page.waitForFunction(() => $('.umedia-source__row').length === 3 && !document.querySelector('.activity--load'));
         assert.match(await page.locator('.umedia-source__row-subtitle').nth(2).innerText(), /SD/);
         assert.doesNotMatch(await page.locator('.umedia-source').innerText(), /720p/);
@@ -148,6 +156,28 @@ for (const name of assets) {
         await page.locator('.umedia-source .filter--search').evaluate(el => $(el).trigger('hover:enter'));
         assert.match(await page.locator('.selectbox').innerText(), /Interstellar 2014/);
         await page.evaluate(() => Lampa.Select.close());
+        if (local) {
+            await page.evaluate(() => Lampa.Activity.backward());
+            await page.waitForFunction(() => !document.querySelector('.umedia-source'));
+            await page.evaluate(() => Lampa.Activity.push({url: '', component: 'full', id: 247718, method: 'tv', source: 'cub'}));
+            await page.waitForSelector('.view--umedia');
+            await page.locator('.view--umedia').evaluate(el => $(el).trigger('hover:enter'));
+            await page.waitForFunction(() => $('.umedia-source__row').length > 1 && $('.umedia-source .m-general').first().text().includes('S1') && !document.querySelector('.activity--load'));
+            assert.doesNotMatch(await page.locator('.umedia-source__title').textContent(), /выберите совпадение/);
+            assert(await page.locator('.umedia-source .torrent-item__size').count() > 0);
+            await page.waitForTimeout(600);
+            await page.screenshot({path: path.join(os.tmpdir(), 'umedia-mobland-ready.png')});
+            await page.locator('.umedia-source .filter--filter').evaluate(el => $(el).trigger('hover:enter'));
+            await page.locator('.selectbox-item').filter({has: page.getByText('Сезон', {exact: true})}).evaluate(el => $(el).trigger('hover:enter'));
+            await page.locator('.selectbox-item').filter({hasText: /Сезон 02/}).evaluate(el => $(el).trigger('hover:enter'));
+            await page.waitForFunction(() => $('.umedia-source .m-general').first().text().includes('S2') && !document.querySelector('.activity--load'));
+            const count = await page.locator('.umedia-source__row').count();
+            await page.locator('.umedia-source__row').nth(1).evaluate(el => $(el).trigger('hover:enter'));
+            await page.waitForFunction(() => Lampa.Player.playdata() && Lampa.Player.playdata().season === 2);
+            assert.equal(await page.evaluate(() => Lampa.PlayerPlaylist.get().length), count);
+            await page.evaluate(() => Lampa.Player.close());
+            console.log('PASS actual MobLand card → UNET → ready files in one click, native torrent metadata, season filter and complete season playlist');
+        }
         assert.deepEqual(errors, []);
         console.log('PASS live Interstellar: DVD remains SD, native quality 1080p → 4K → 1080p, audio labels and selection with simulated hardware track handles');
     } catch (err) {

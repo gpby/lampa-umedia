@@ -16,6 +16,8 @@ const xml = entries => '<?xml version="1.0"?><items>' + entries.map(e => '<chann
     '<div data-parsing="video-quality">' + (e.quality || '') + '</div>' +
     '<div data-parsing="video-format">' + (e.format || '') + '</div>' +
     '<div data-parsing="time-min">' + (e.minutes || '') + '</div>' +
+    '<div data-parsing="size">' + (e.size || '') + '</div>' +
+    '<div data-parsing="subtitles">' + (e.subtitles || '') + '</div>' +
     (e.voices || []).map((voice, i) => '<div data-parsing="voice-acting-' + (i + 1) + '">' + voice + '</div>' +
         '<div data-parsing="voice-acting-format-' + (i + 1) + '">' + ((e.audioFormats || [])[i] || '') + '</div>').join('') + ']]></description>' +
     (e.folder ? '<playlist_url><![CDATA[' + e.folder + ']]></playlist_url>' : '') +
@@ -114,8 +116,8 @@ async function harness(browser, responses, ready = true, live = false) {
             this.chosen = (key, value) => html.find('.filter--' + key + ' div').html(value.join(', '));
             this.empty = () => $('<div>Уточнить поиск</div>');
             this.show = (title, type) => Lampa.Select.show({title, items: data[type], onBack: this.onBack,
-                onSelect: group => Lampa.Select.show({title: group.title, items: group.items, onBack: this.onBack,
-                    onSelect: item => this.onSelect(type, group, item)})});
+                onSelect: group => group.items ? Lampa.Select.show({title: group.title, items: group.items, onBack: this.onBack,
+                    onSelect: item => this.onSelect(type, group, item)}) : this.onSelect(type, group)});
             html.find('.filter--filter').on('hover:enter', () => this.show('Фильтр', 'filter'));
             this.destroy = () => html.remove();
         };
@@ -131,7 +133,7 @@ async function harness(browser, responses, ready = true, live = false) {
                 send: (name, value) => (events[name] || []).forEach(fn => fn(value))};
         };
         state.settings = {player_timecode: 'continue'};
-        state.account = {Permit: {sync: false}, hasPremium: () => false};
+        state.account = {Permit: {sync: false}, hasPremium: () => false, Achievements: {finish: () => {}}};
         Lampa.Storage = {
             get: (name, fallback) => {const raw = localStorage.getItem(name); return raw === null ? fallback : JSON.parse(raw);},
             set: (name, value) => localStorage.setItem(name, JSON.stringify(value)),
@@ -206,6 +208,7 @@ async function filter(page, key, value) {
         const found = xml([
             {title: 'Дюна', year: '1984', type: 'video', folder: folder(1)},
             {title: 'Дюна', year: '2021', type: 'video', original: 'Dune', folder: folder(2)},
+            {title: 'Дюна (вариант)', year: '2021', type: 'video', original: 'Dune', folder: folder(4)},
             {title: 'Дюна <img src="tv_series.png">', year: '2000', type: 'serial', folder: folder(3)}
         ]);
         h = await harness(browser, {'search:Дюна': found, 'search:Dune': found,
@@ -213,9 +216,9 @@ async function filter(page, key, value) {
                 {title: 'Дюна 4K', stream: stream('Дюна 2021 UHD.mkv')}])});
         await open(h.page, {id: 42, title: 'Дюна', original_title: 'Dune', release_date: '2021-10-01'});
         let m = await menu(h.page, 'выберите совпадение');
-        assert.equal(m.items.length, 4, 'deduplicate two search responses');
+        assert.equal(m.items.length, 5, 'deduplicate two search responses and keep ambiguous same-year matches');
         assert.match(m.items[0].subtitle, /2021/);
-        assert.match(m.items[1].subtitle, /год отличается/);
+        assert.match(m.items[2].subtitle, /год отличается/);
         assert.equal(await h.page.evaluate(() => state.plays.length), 0);
         await choose(h.page, 0);
         await menu(h.page, 'Дюна');
@@ -308,11 +311,11 @@ async function filter(page, key, value) {
             ['search:' + mosgaz.name]: xml([{title: mosgaz.name, type: 'serial', year: '2026', folder: folder(27121)}]),
             [folder(27121)]: xml(mosgazFiles)
         });
-        await open(h.page, mosgaz); await menu(h.page, 'выберите совпадение'); await choose(h.page, 0);
+        await open(h.page, mosgaz);
         m = await menu(h.page, 'Сезон');
         assert.equal(m.items.length, 8);
         assert.equal(m.items[3].title, 'Серия 4');
-        assert.match(m.items[3].subtitle, /1080p/);
+        assert.match(m.items[3].subtitle, /FHD/);
         assert.doesNotMatch(m.items[3].subtitle, /4K/);
         await choose(h.page, 3);
         assert.deepEqual(await h.page.evaluate(() => [state.plays[0].season, state.plays[0].episode,
@@ -324,9 +327,11 @@ async function filter(page, key, value) {
         assert.deepEqual(h.errors, []);
         await h.page.close();
         console.log('PASS Mosgaz regression: Russian episode numbers, case №12 is not season 12, episode 4 launches all 8 episodes with distinct progress');
+        console.log('PASS unique title/year/type goes directly from card button to ready files');
 
         const filmVersions = ['720p', '1080p', '2160p', 'DVDRip'].map(q => ({title: 'Фильм', type: 'video', year: '2014', minutes: 100,
-            quality: q, format: q === 'DVDRip' ? 'MPEG-4 Visual, 720x304' : '',
+            quality: q, format: q === 'DVDRip' ? 'MPEG-4 Visual, 720x304' : 'H264/AVC',
+            size: q === '2160p' ? '20 ГБ' : '2 ГБ', subtitles: 'русские',
             voices: ['Дубляж', 'Оригинал [английский]'], audioFormats: ['AC-3 5.1', 'AAC 2.0'], stream: stream('Фильм ' + q + '.mkv')}));
         filmVersions.push({title: 'Фильм', type: 'video', year: '2014', minutes: 120, quality: '480p', stream: stream('Фильм Extended 480p.mkv')});
         h = await harness(browser, {'search:Фильм': xml([{title: 'Фильм', folder: folder(70)}]), 'search:Film': xml([]), [folder(70)]: xml(filmVersions)});
@@ -339,6 +344,12 @@ async function filter(page, key, value) {
         assert.deepEqual(await h.page.evaluate(() => state.plays[0].translate.tracks.map(t => [t.name, t.label])), [['Дубляж', 'AC-3 5.1'], ['Оригинал [английский]', 'AAC 2.0']]);
         assert.equal(await h.page.evaluate(() => state.playlist.length), 1);
         await h.page.evaluate(() => state.playerBack());
+        await h.page.evaluate(() => state.filter.show('Сортировать', 'sort')); await choose(h.page, 1);
+        await h.page.waitForTimeout(25);
+        assert.match((await menu(h.page, 'Фильм')).items[0].subtitle, /4K/);
+        assert.equal(await h.page.locator('.torrent-item__title').count(), 5);
+        assert.match(await h.page.locator('.m-audio').first().innerText(), /Дубляж/);
+        assert.match(await h.page.locator('.torrent-item__size').first().innerText(), /20 ГБ/);
         await filter(h.page, 'quality', '720p');
         assert.equal((await menu(h.page, 'Фильм')).items.length, 1);
         assert.deepEqual(h.errors, []);
@@ -364,7 +375,7 @@ async function filter(page, key, value) {
         await h.page.evaluate(() => state.playerBack());
         await filter(h.page, 'season', 1);
         m = await menu(h.page, 'Сезон 02'); assert.equal(m.items.length, 1);
-        assert.match(m.items[0].subtitle, /720p/);
+        assert.match(m.items[0].subtitle, /HD/);
         assert.deepEqual(h.errors, []);
         await h.page.close();
         console.log('PASS full source screen: quality, voice, HDR and season filters; complete filtered playlist and invalid-filter reset');
@@ -517,9 +528,8 @@ async function filter(page, key, value) {
             ]) {
                 h = await harness(browser, {}, true, true);
                 await open(h.page, card);
-                m = await menu(h.page, 'выберите совпадение');
-                assert(m.items.length > 1, 'live search found a provider title');
-                await choose(h.page, 0);
+                await h.page.waitForFunction(() => !state.loading && !state.modal && $('.umedia-source__row').length);
+                if (await h.page.evaluate(() => $('.umedia-source__title').text().includes('выберите совпадение'))) await choose(h.page, 0);
                 await h.page.waitForFunction(() => !state.loading && !state.modal && $('.umedia-source__row').length);
                 if (card.name) {
                     await menu(h.page, 'Сезон');

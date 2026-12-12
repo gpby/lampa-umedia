@@ -1,9 +1,9 @@
-/* Umedia for Lampa 0.3.0 — direct playback, no backend or runtime dependencies. */
+/* Umedia for Lampa 0.4.0 — direct playback, no backend or runtime dependencies. */
 (function () {
     'use strict';
 
     if (window.umedia_plugin) return;
-    window.umedia_plugin = {version: '0.3.0'};
+    window.umedia_plugin = {version: '0.4.0'};
 
     var endpoint = 'https://umedia.click/modules/tv/search.php';
     var initialized = false;
@@ -36,6 +36,20 @@
         link.port = '';
         link.hash = '';
         return link.href;
+    }
+
+    function videoCodec(value) {
+        return /hevc|h[ ._-]*265/i.test(value) ? 'HEVC' : /av1/i.test(value) ? 'AV1' :
+            /avc|h[ ._-]*264/i.test(value) ? 'H.264' : /mpeg.?4|xvid/i.test(value) ? 'MPEG-4' : '';
+    }
+
+    function audioCodec(value) {
+        return clean(value).split(',')[0];
+    }
+
+    function sizeBytes(value) {
+        var amount = parseFloat(String(value).replace(',', '.').replace(/\s/g, '')) || 0;
+        return amount * (/гб|gb|gib/i.test(value) ? 1073741824 : /мб|mb|mib/i.test(value) ? 1048576 : /кб|kb|kib/i.test(value) ? 1024 : 1);
     }
 
     function parse(xml) {
@@ -91,6 +105,11 @@
                 quality: quality,
                 voices: voices.length ? voices : ['Не указано'],
                 tracks: tracks,
+                codec: videoCodec(meta('video-format')) || 'Не указано',
+                audio: tracks.map(function (track) { return audioCodec(track.label) || 'Не указано'; }),
+                video: meta('video-format'),
+                subtitles: meta('subtitles'),
+                size: meta('size'),
                 minutes: Number(meta('time-min')) || 0,
                 hdr: /dolby[ ._-]*vision|\bdovi\b/i.test(technical) ? 'Dolby Vision' : /\bhdr(?:10\+?)?\b/i.test(technical) ? 'HDR' : 'Не указано',
                 folder: folder,
@@ -191,7 +210,10 @@
         };
         filter.onBack = function () { self.start(); };
         filter.onSelect = function (type, group, item) {
-            if (group.control && item) group.control.change(item.value);
+            if (group.control) {
+                if (group.control.action) group.control.action();
+                else group.control.change(type === 'sort' ? group.value : item.value);
+            }
             // Filter opens its parent menu after onSelect returns.
             setTimeout(function () { Lampa.Select.close(); self.start(); }, 10);
         };
@@ -203,24 +225,55 @@
 
         this.draw = function (title, controls, items, onSelect, onBack, onLong) {
             back = onBack;
-            heading.text(title);
+            heading.text(title).toggleClass('hide', items.some(function (item) { return item.entry && item.entry.stream; }));
+            layout.attr('aria-label', title);
             filter.set('filter', controls.filter(function (control) {
-                return control.values && control.values.length;
+                return control.key !== 'sort' && (control.action || control.values && control.values.length);
             }).map(function (control) {
                 return {title: control.title, subtitle: escape(control.value), stype: control.key, control: control,
-                    items: control.values.map(function (value) {
+                    items: control.values && control.values.map(function (value) {
                         return {title: escape(value.title), value: value.value, selected: value.value === control.selected};
                     })};
             }));
+            var sorting = controls.filter(function (control) { return control.key === 'sort'; })[0];
+            filter.set('sort', sorting ? sorting.values.map(function (value) {
+                return {title: value.title, value: value.value, control: sorting, selected: value.value === sorting.selected};
+            }) : []);
+            filter.chosen('sort', sorting ? [sorting.value] : []);
             filter.chosen('filter', controls.filter(function (control) {
-                return control.values && control.values.length > 1 && control.value && control.value !== 'Все' && control.value !== 'Не указано';
+                return control.key !== 'sort' && control.values && control.values.length > 1 && control.value && control.value !== 'Все' && control.value !== 'Не указано';
             }).map(function (control) { return escape(control.title + ': ' + control.value); }));
             scroll.clear();
             items.forEach(function (item, index) {
-                var row = $('<div class="online selector umedia-source__row"><div class="online__body"><div class="online__title umedia-source__row-title"></div><div class="online__quality umedia-source__row-subtitle"></div></div></div>');
+                var row = $('<div class="torrent-item selector umedia-source__row"><div class="torrent-item__title umedia-source__row-title"></div><div class="umedia-source__row-subtitle"><div class="torrent-item__ffprobe"></div><div class="torrent-item__details"><div class="torrent-item__tracker"></div></div></div></div>');
                 // Session supplies escaped text, never provider HTML.
-                row.find('.online__title').html(item.title);
-                row.find('.online__quality').html(item.subtitle || '');
+                row.find('.torrent-item__title').html(item.title);
+                var badges = row.find('.torrent-item__ffprobe');
+                function badge(value, type, detail) {
+                    if (value && value !== 'Не указано') badges.append($('<div></div>').addClass(type).text(value).attr('title', detail || value));
+                }
+                var entry = item.entry;
+                if (entry && entry.stream) {
+                    var ep = episodeInfo(entry);
+                    if (ep) {
+                        var serial = $('<div class="m-general"><div></div><div></div></div>');
+                        serial.children().eq(0).text('S' + ep.season);
+                        serial.children().eq(1).text('E' + ep.episode);
+                        badges.append(serial);
+                    }
+                    badge({'1080p': 'FHD', '720p': 'HD'}[entry.quality] || entry.quality, 'm-resolution');
+                    badge(entry.hdr, 'm-resolution');
+                    badge(entry.codec, 'm-video', entry.video);
+                    (entry.tracks || []).forEach(function (track) {
+                        var name = track.name.replace('Дублированный перевод', 'Дубляж').replace('Профессиональный многоголосый', 'Многоголосый').replace('Профессиональный одноголосый', 'Одноголосый');
+                        var channels = track.label.match(/(\d+)\s*ch/i);
+                        var layout = channels && ({1: '1.0', 2: '2.0', 6: '5.1', 8: '7.1'}[channels[1]] || channels[1] + ' ch');
+                        badge([name, audioCodec(track.label), layout].filter(Boolean).join(' · '), 'm-audio', track.name + ' · ' + track.label);
+                    });
+                    badge(entry.subtitles, 'm-subtitle');
+                    if (entry.size) row.find('.torrent-item__details').append($('<div class="torrent-item__size"></div>').text(entry.size));
+                }
+                row.find('.torrent-item__tracker').html(item.subtitle || '');
                 if (item.view && Lampa.Timeline.render) row.append(Lampa.Timeline.render(item.view));
                 row.attr('data-umedia-index', index).data('umedia_key', item.entry ? item.entry.stream || item.entry.folder : item.action);
                 row.on('hover:focus', function () { last = row.data('umedia_key'); scroll.update(row, true); });
@@ -262,7 +315,10 @@
         var generation = 0;
         var lastQuery = titles(card)[0] || '';
         var resultYear = '';
-        var fileFilters = {year: '', quality: '', voices: '', hdr: ''};
+        function emptyFilters() { return {year: '', quality: '', voices: '', hdr: '', codec: '', audio: ''}; }
+        var fileFilters = emptyFilters();
+        var fileSort = 'default';
+        var matches = [];
         var previousController = 'content';
 
         function abort() {
@@ -373,7 +429,7 @@
             if (value.length < 2) { Lampa.Noty.show('Введите хотя бы два символа.'); screen.start(); return; }
             lastQuery = value.substring(0, 100);
             resultYear = '';
-            fileFilters = {year: '', quality: '', voices: '', hdr: ''};
+            fileFilters = emptyFilters();
             search([lastQuery], []);
         };
 
@@ -383,7 +439,7 @@
         }
 
         function controlsFor(items, keys, state, redraw) {
-            var labels = {year: 'Год', quality: 'Качество', voices: 'Перевод', hdr: 'HDR'};
+            var labels = {year: 'Год', quality: 'Качество', voices: 'Перевод', hdr: 'HDR', codec: 'Видеокодек', audio: 'Аудиокодек'};
             return keys.map(function (key) {
                 var choices = [];
                 items.forEach(function (entry) {
@@ -415,14 +471,29 @@
             screen.draw(sorted.length ? 'Umedia — выберите совпадение' : 'Umedia — ничего не найдено', controls, menu, function (item) {
                 if (item.action === 'search') manualSearch(function () { showResults(items); });
                 else {
-                    fileFilters = {year: '', quality: '', voices: '', hdr: ''};
+                    fileFilters = emptyFilters();
                     openEntry(item.entry, function () { showResults(items); });
                 }
             }, finish);
         }
 
+        function resolve(items) {
+            matches = items;
+            var kp = clean(card.kinopoisk_id || card.kp_id);
+            var exact = items.filter(function (entry) { return kp && entry.kp === kp; });
+            if (exact.length !== 1) exact = items.filter(function (entry) {
+                return cardYear(card) && entry.year === cardYear(card) && entry.type === cardType(card) &&
+                    titles(card).map(normalize).some(function (name) {
+                        return name === normalize(entry.title) || name === normalize(entry.original);
+                    });
+            });
+            // Only a unique title/year/type or provider ID can skip the matching screen.
+            if (exact.length === 1) openEntry(exact[0], finish);
+            else showResults(items);
+        }
+
         function search(queries, collected) {
-            if (!queries.length) { showResults(collected); return; }
+            if (!queries.length) { resolve(collected); return; }
             var query = queries[0];
             var url = endpoint + '?searchType=fileTitle&search=' + encodeURIComponent(query);
             load(url, function (items) {
@@ -541,20 +612,32 @@
                     return !fileFilters[key] || values(entry, key).indexOf(fileFilters[key]) !== -1;
                 });
             });
+            var qualityOrder = {'4K': 2160, '1080p': 1080, '720p': 720, '480p': 480, SD: 360};
+            if (fileSort !== 'default') visible.sort(function (a, b) {
+                if (fileSort === 'quality') return (qualityOrder[b.quality] || 0) - (qualityOrder[a.quality] || 0);
+                if (fileSort === 'size') return sizeBytes(b.size) - sizeBytes(a.size);
+                return a.title.localeCompare(b.title);
+            });
             var redraw = function () { showFolder(items, title, back, seasons, currentSeason); };
             var menu = visible.map(function (entry) {
                 var view = entry.stream ? progress(entry) : null;
                 var ep = entry.stream ? episodeInfo(entry) : null;
-                var details = [view ? progressLabel(view) : '', entry.quality, (entry.voices || []).join(' / '), entry.hdr !== 'Не указано' ? entry.hdr : ''];
-                if (!ep) details.push(entry.stream ? filename(entry) : 'Открыть раздел');
+                var details = [view ? progressLabel(view) : '', 'UNET', entry.year, entry.minutes ? entry.minutes + ' мин.' : '', entry.video];
+                if (!entry.stream) details.push('Открыть раздел');
                 return {
-                    title: escape((view && view.percent >= 90 ? '✓ ' : '') + (ep ? 'Серия ' + ep.episode : entry.title)),
+                    title: escape((view && view.percent >= 90 ? '✓ ' : '') + (ep ? 'Серия ' + ep.episode : filename(entry).replace(/\.(mkv|mp4|avi|m4v|mov|ts|m3u8)$/i, '') || entry.title)),
                     subtitle: escape(details.filter(Boolean).join(' · ')),
                     view: view,
                     entry: entry
                 };
             });
-            var controls = controlsFor(items, ['year', 'quality', 'voices', 'hdr'], fileFilters, redraw);
+            var controls = controlsFor(items, ['year', 'quality', 'voices', 'hdr', 'codec', 'audio'], fileFilters, redraw);
+            var sorts = [{title: 'По умолчанию', value: 'default'}, {title: 'Качеству', value: 'quality'},
+                {title: 'Размеру', value: 'size'}, {title: 'Названию', value: 'title'}];
+            controls.push({key: 'sort', value: sorts.filter(function (sort) { return sort.value === fileSort; })[0].title,
+                selected: fileSort, values: sorts, change: function (value) { fileSort = value; redraw(); }});
+            controls.push({key: 'reset', title: 'Сбросить фильтры', action: function () { fileFilters = emptyFilters(); fileSort = 'default'; redraw(); }});
+            if (matches.length) controls.push({key: 'match', title: 'Выбрать другое совпадение', action: function () { showResults(matches); }});
             if (cardType(card) === 'tv' || items.some(function (entry) { return entry.type === 'tv' || episodeInfo(entry); })) {
                 var choices = (seasons || []).map(function (entry, index) { return {title: entry.title, value: index}; });
                 controls.unshift({key: 'season', title: 'Сезон', value: currentSeason, selected: (seasons || []).map(function (entry) { return seasonNumber(entry.title); }).indexOf(currentSeason),
@@ -633,7 +716,7 @@
         Lampa.Component.add('umedia_source', SourceScreen);
         Lampa.Listener.follow('full', addButton);
         Lampa.Manifest.plugins = {
-            type: 'video', version: '0.3.0', name: 'Umedia',
+            type: 'video', version: '0.4.0', name: 'Umedia',
             description: 'Видеотека провайдера umedia.click',
             onContextMenu: function () { return {name: 'Смотреть в Umedia', description: 'Прямой просмотр у провайдера'}; },
             onContextLauch: open
